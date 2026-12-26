@@ -2,27 +2,26 @@ if(NOT DEFINED PICO_SDK_PATH)
     message(FATAL_ERROR "PICO_SDK_PATH must be defined before including this library")
 endif()
 
-# Option for building tests
-option(BUILD_TESTS "Build tests" OFF)
-
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-
 # Create library target
 add_library(PIOStepperSpeedController
     ${CMAKE_CURRENT_SOURCE_DIR}/PIOStepper.cxx
     ${CMAKE_CURRENT_SOURCE_DIR}/Converter.cxx
 )
 
-# Generate PIO header
-pico_generate_pio_header(PIOStepperSpeedController
-    ${CMAKE_CURRENT_SOURCE_DIR}/PIOStepperSpeedController.pio OUTPUT_DIR ${CMAKE_CURRENT_SOURCE_DIR}/include/PIOStepperSpeedController
+# public headers use concepts, so anything that includes them needs C++20
+target_compile_features(PIOStepperSpeedController PUBLIC cxx_std_20)
 
+# Generate the PIO header into the build tree
+set(PIO_STEPPER_GENERATED_DIR ${CMAKE_CURRENT_BINARY_DIR}/generated)
+pico_generate_pio_header(PIOStepperSpeedController
+    ${CMAKE_CURRENT_SOURCE_DIR}/PIOStepperSpeedController.pio
+    OUTPUT_DIR ${PIO_STEPPER_GENERATED_DIR}/PIOStepperSpeedController
 )
 
 # Set include directories
-target_include_directories(PIOStepperSpeedController PUBLIC
-    ${CMAKE_CURRENT_SOURCE_DIR}/include
+target_include_directories(PIOStepperSpeedController
+    PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+    PRIVATE ${PIO_STEPPER_GENERATED_DIR}
 )
 
 # Link against pico dependencies
@@ -30,27 +29,10 @@ target_link_libraries(PIOStepperSpeedController PUBLIC
     hardware_pio
 )
 
-if(BUILD_TESTS)
-    # Include FetchContent and get GTest
-    include(FetchContent)
-    FetchContent_Declare(
-        googletest
-        URL https://github.com/google/googletest/archive/refs/tags/v1.13.0.zip
-    )
-    FetchContent_MakeAvailable(googletest)
+target_compile_options(PIOStepperSpeedController PRIVATE
+    $<TARGET_PROPERTY:pico_cxx_options,INTERFACE_COMPILE_OPTIONS>
+)
+target_compile_definitions(PIOStepperSpeedController PRIVATE
+    $<TARGET_PROPERTY:pico_cxx_options,INTERFACE_COMPILE_DEFINITIONS>
+)
 
-    # Create test executable
-    add_executable(converter_tests
-        ${CMAKE_CURRENT_SOURCE_DIR}/ConverterTest.cxx
-        ${CMAKE_CURRENT_SOURCE_DIR}/Converter.cxx
-    )
-
-    target_link_libraries(converter_tests PRIVATE
-        gtest
-        gtest_main
-    )
-
-    # Enable testing
-    enable_testing()
-    add_test(NAME converter_tests COMMAND converter_tests)
-endif()

@@ -6,22 +6,25 @@ using namespace PIOStepperSpeedController;
 
 TEST(ConverterTest, ConstructorValidation) {
   EXPECT_NO_THROW(Converter(133000000, 1));
-  EXPECT_THROW(Converter(100000000, 0), std::invalid_argument);
+  // A zero prescaler is treated as 1
+  EXPECT_EQ(Converter(100000000, 0).ToPeriod(1.0f), 100000000);
 }
 
 TEST(ConverterTest, ToPeriodCalculation) {
   Converter conv(100000000, 1);
   EXPECT_EQ(conv.ToPeriod(1.0f), 100000000);
   EXPECT_EQ(conv.ToPeriod(100.0f), 1000000);
-  EXPECT_THROW(conv.ToPeriod(0.0f), std::invalid_argument);
-  EXPECT_THROW(conv.ToPeriod(-1.0f), std::invalid_argument);
+  // Non-positive frequencies give the slowest period
+  EXPECT_EQ(conv.ToPeriod(0.0f), UINT32_MAX);
+  EXPECT_EQ(conv.ToPeriod(-1.0f), UINT32_MAX);
 }
 
 TEST(ConverterTest, ToFrequencyCalculation) {
   Converter conv(100000000, 1);
   EXPECT_FLOAT_EQ(conv.ToFrequency(100000000), 1.0f);
   EXPECT_FLOAT_EQ(conv.ToFrequency(1000000), 100.0f);
-  EXPECT_THROW(conv.ToFrequency(0), std::invalid_argument);
+  // A zero period is treated as 1 tick
+  EXPECT_FLOAT_EQ(conv.ToFrequency(0), conv.ToFrequency(1));
 }
 
 TEST(ConverterTest, PrescalerEffects) {

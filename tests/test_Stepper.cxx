@@ -484,6 +484,41 @@ TEST_F(StepperTest, StartAtMinSpeedThenAccelerateToTarget) {
   EXPECT_NEAR(stepper->GetCurrentFrequency(), NEW_SPEED, 1.0f);
 }
 
+// A default-constructed stepper ignores Start() until it is configured
+class ConfigurableMockStepper : public Stepper<ConfigurableMockStepper> {
+public:
+  ConfigurableMockStepper() = default;
+  void Setup() { Configure(1, 10000000, 1000, 2000); }
+
+  MOCK_METHOD(bool, PutStep, (float aFrequency), ());
+  MOCK_METHOD(void, EnableImpl, (), ());
+  MOCK_METHOD(void, DisableImpl, (), ());
+};
+
+TEST(StepperDefaultTest, UnconfiguredStepperDoesNothing) {
+  ConfigurableMockStepper stepper;
+  EXPECT_FALSE(stepper.IsConfigured());
+  EXPECT_CALL(stepper, EnableImpl()).Times(0);
+  EXPECT_CALL(stepper, PutStep(::testing::_)).Times(0);
+
+  stepper.SetTargetHz(1000);
+  stepper.Start();
+  EXPECT_FALSE(stepper.Update());
+  EXPECT_EQ(stepper.GetState(), StepperState::STOPPED);
+}
+
+TEST(StepperDefaultTest, ConfiguredStepperStarts) {
+  ConfigurableMockStepper stepper;
+  stepper.Setup();
+  EXPECT_TRUE(stepper.IsConfigured());
+  ON_CALL(stepper, PutStep(::testing::_)).WillByDefault(::testing::Return(true));
+  EXPECT_CALL(stepper, EnableImpl()).Times(1);
+
+  stepper.SetTargetHz(1000);
+  stepper.Start();
+  EXPECT_TRUE(stepper.Update());
+}
+
 } // namespace PIOStepperSpeedController
 
 // int main(int argc, char **argv) {

@@ -2,28 +2,29 @@
 
 #include "Converter.hxx"
 #include <algorithm>
+#include <cmath>
 #include <concepts>
 #include <cstdint>
 
 namespace PIOStepperSpeedController {
 
-  static bool IsEq(float a, float b, float epsilon = 0.1f) {
+  inline bool IsEq(float a, float b, float epsilon = 0.1f) {
     return std::abs(a - b) < epsilon;
   }
 
-  static bool IsLT(float a, float b, float epsilon = 0.1f) {
+  inline bool IsLT(float a, float b, float epsilon = 0.1f) {
     return a < b - epsilon;
   }
 
-  static bool IsLTEQ(float a, float b, float epsilon = 0.1f) {
+  inline bool IsLTEQ(float a, float b, float epsilon = 0.1f) {
     return a <= b || IsEq(a, b, epsilon);
   }
 
-  static bool IsGT(float a, float b, float epsilon = 0.1f) {
+  inline bool IsGT(float a, float b, float epsilon = 0.1f) {
     return a > b + epsilon;
   }
 
-  static bool IsGTEQ(float a, float b, float epsilon = 0.1f) {
+  inline bool IsGTEQ(float a, float b, float epsilon = 0.1f) {
     return a >= b || IsEq(a, b, epsilon);
   }
 
@@ -96,25 +97,22 @@ public:
           uint32_t aPrescaler = 1, Callback aStoppedCallback = nullptr,
           Callback aCoastingCallback = nullptr,
           Callback aAcceleratingCallback = nullptr,
-          Callback aDeceleratingCallback = nullptr)
-      : myAcceleration(aAcceleration), myDeceleration(aDeceleration),
-        mySysClk(aSysClk), myPrescaler(aPrescaler),
-        myStoppedCallback(aStoppedCallback),
-        myCoastingCallback(aCoastingCallback),
-        myAcceleratingCallback(aAcceleratingCallback),
-        myDeceleratingCallback(aDeceleratingCallback),
-        myState(StepperState::STOPPED) {
-    myConverter = Converter(mySysClk, myPrescaler);
-    myMinFrequency =
-        std::max(myConverter.ToFrequency(UINT32_MAX - 1), aMinSpeed);
-    myMaxFrequency = std::min(myConverter.ToFrequency(1), aMaxSpeed);
-    myCurrentFrequency = myMinFrequency;
-    myTargetFrequency = myMinFrequency;
-    myRequestedFrequency = myMinFrequency;
-    myIsRunning = false;
+          Callback aDeceleratingCallback = nullptr) {
+    Configure(aMinSpeed, aMaxSpeed, aAcceleration, aDeceleration, aSysClk,
+              aPrescaler, aStoppedCallback, aCoastingCallback,
+              aAcceleratingCallback, aDeceleratingCallback);
   }
 
+  // Unconfigured stepper
+  Stepper() = default;
+
+  bool IsConfigured() const { return myIsConfigured; }
+
   void Start() {
+    if (!myIsConfigured) {
+      return;
+    }
+
     if (!myIsRunning) {
       myCurrentFrequency = myMinFrequency;
       static_cast<Derived *>(this)->EnableImpl();
@@ -276,6 +274,34 @@ public:
   StepperState GetState() { return myState; }
 
 protected:
+  /** Set the speed parameters. Same arguments as the constructor. */
+  void Configure(float aMinSpeed, float aMaxSpeed, uint32_t aAcceleration,
+                 uint32_t aDeceleration, uint32_t aSysClk = 125000000,
+                 uint32_t aPrescaler = 1, Callback aStoppedCallback = nullptr,
+                 Callback aCoastingCallback = nullptr,
+                 Callback aAcceleratingCallback = nullptr,
+                 Callback aDeceleratingCallback = nullptr) {
+    myAcceleration = aAcceleration;
+    myDeceleration = aDeceleration;
+    mySysClk = aSysClk;
+    myPrescaler = aPrescaler;
+    myStoppedCallback = aStoppedCallback;
+    myCoastingCallback = aCoastingCallback;
+    myAcceleratingCallback = aAcceleratingCallback;
+    myDeceleratingCallback = aDeceleratingCallback;
+    myState = StepperState::STOPPED;
+
+    myConverter = Converter(mySysClk, myPrescaler);
+    myMinFrequency =
+        std::max(myConverter.ToFrequency(UINT32_MAX - 1), aMinSpeed);
+    myMaxFrequency = std::min(myConverter.ToFrequency(1), aMaxSpeed);
+    myCurrentFrequency = myMinFrequency;
+    myTargetFrequency = myMinFrequency;
+    myRequestedFrequency = myMinFrequency;
+    myIsRunning = false;
+    myIsConfigured = true;
+  }
+
   Converter myConverter;
 
 private:
@@ -383,25 +409,27 @@ private:
   }
 
   // Function pointers (typically 8 bytes on 64-bit systems)
-  Callback myStoppedCallback;
-  Callback myCoastingCallback;
-  Callback myAcceleratingCallback;
-  Callback myDeceleratingCallback;
+  // Default values describe an unconfigured, stopped stepper
+  Callback myStoppedCallback = nullptr;
+  Callback myCoastingCallback = nullptr;
+  Callback myAcceleratingCallback = nullptr;
+  Callback myDeceleratingCallback = nullptr;
 
   // 4-byte aligned members
-  uint32_t myAcceleration;
-  uint32_t myDeceleration;
-  uint32_t mySysClk;
-  uint32_t myPrescaler;
-  float myMaxFrequency;
-  float myMinFrequency;
-  float myCurrentFrequency;
-  float myTargetFrequency;
-  float myRequestedFrequency;  // Tracks user's requested frequency separately
+  uint32_t myAcceleration = 0;
+  uint32_t myDeceleration = 0;
+  uint32_t mySysClk = 0;
+  uint32_t myPrescaler = 1;
+  float myMaxFrequency = 0;
+  float myMinFrequency = 0;
+  float myCurrentFrequency = 0;
+  float myTargetFrequency = 0;
+  float myRequestedFrequency = 0;  // Tracks user's requested frequency separately
 
   // 1-byte members
-  StepperState myState;
-  bool myIsRunning;
+  StepperState myState = StepperState::STOPPED;
+  bool myIsRunning = false;
+  bool myIsConfigured = false;
 };
 
 } // namespace PIOStepperSpeedController

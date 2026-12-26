@@ -1,29 +1,32 @@
 #include <PIOStepperSpeedController/Converter.hxx>
-#include <stdexcept>
 
 namespace PIOStepperSpeedController {
 
 Converter::Converter(uint32_t aSysClk, uint32_t aPrescaler) {
-  if (aPrescaler == 0) {
-    throw std::invalid_argument("Prescaler cannot be zero");
-  }
   mySysClk = aSysClk;
-  myPrescaler = aPrescaler;
+  myPrescaler = aPrescaler == 0 ? 1 : aPrescaler;
 }
 
 uint32_t Converter::ToPeriod(float aFrequencyHz) const {
   if (aFrequencyHz <= 0) {
-    throw std::invalid_argument("Frequency must be positive");
+    return UINT32_MAX; // Slowest possible
   }
-  return static_cast<uint32_t>((static_cast<float>(mySysClk) / myPrescaler) /
-                               aFrequencyHz);
+
+  float period =
+      (static_cast<float>(mySysClk) / myPrescaler) / aFrequencyHz;
+  if (period >= static_cast<float>(UINT32_MAX)) {
+    return UINT32_MAX; // Casting an out-of-range float is undefined
+  }
+  return static_cast<uint32_t>(period);
 }
 
 float Converter::ToFrequency(uint32_t aPeriodTicks) const {
   if (aPeriodTicks == 0) {
-    throw std::invalid_argument("Period cannot be zero");
+    aPeriodTicks = 1; // Fastest possible
   }
-  return static_cast<float>(mySysClk) / (myPrescaler * aPeriodTicks);
+  // Multiply in float: myPrescaler * aPeriodTicks overflows uint32_t
+  return static_cast<float>(mySysClk) /
+         (static_cast<float>(myPrescaler) * static_cast<float>(aPeriodTicks));
 }
 
 /*
@@ -40,8 +43,8 @@ float Converter::CalculateNextFrequency(float currentFrequency,
   uint32_t currentPeriodTicks = ToPeriod(currentFrequency);
 
   // Calculate time for one period in seconds
-  float periodInSeconds =
-      static_cast<float>(currentPeriodTicks * myPrescaler) / mySysClk;
+  float periodInSeconds = static_cast<float>(currentPeriodTicks) *
+                          static_cast<float>(myPrescaler) / mySysClk;
 
   // Calculate frequency change for this period
   float deltaFreq = static_cast<float>(anAcceleration) * periodInSeconds;

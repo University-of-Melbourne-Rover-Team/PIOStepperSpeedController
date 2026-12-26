@@ -2,12 +2,17 @@
 #include <PIOStepperSpeedController/PIOStepperSpeedController.pio.h>
 #include <PIOStepperSpeedController/Stepper.hxx>
 #include <algorithm>
-#include <cassert>
-#include <cstdio>
-#include <hardware/clocks.h>
-#include <pico/time.h>
 
 namespace PIOStepperSpeedController {
+
+namespace {
+constexpr uint32_t kOverheadCycles = 8;
+constexpr uint32_t kMaxDelay = 0xFFFF;
+constexpr uint32_t kMinPeriod = kOverheadCycles;
+constexpr uint32_t kMaxPeriod = kOverheadCycles + 2 * kMaxDelay;
+// sm_config_set_clkdiv() accepts dividers from 1 to 65536
+constexpr uint32_t kMaxPrescaler = 65536;
+} // namespace
 
 PIOStepper::PIOStepper(
     uint32_t stepPin, float aMinSpeed, float aMaxSpeed, uint32_t aAcceleration,
@@ -15,47 +20,83 @@ PIOStepper::PIOStepper(
     ::PIOStepperSpeedController::Callback aStoppedCallback,
     ::PIOStepperSpeedController::Callback aCoastingCallback,
     ::PIOStepperSpeedController::Callback aAcceleratingCallback,
-    ::PIOStepperSpeedController::Callback aDeceleratingCallback)
-    : Stepper<PIOStepper>(aMinSpeed, aMaxSpeed, aAcceleration, aDeceleration,
-                          aSysClk, aPrescaler, aStoppedCallback,
-                          aCoastingCallback, aAcceleratingCallback,
-                          aDeceleratingCallback),
-      myStepPin(stepPin) {
-
-  assert(aMinSpeed > 0);
-  assert(aMaxSpeed > 0);
-  assert(aMaxSpeed < aSysClk / aPrescaler);
-  assert(aAcceleration > 0);
-  assert(aDeceleration > 0);
-
-  bool success = pio_claim_free_sm_and_add_program_for_gpio_range(
-      &StepperSpeedController_program, &myPio, &mySm, &myOffset, stepPin, 1,
-      true);
-  assert(success);
-
-  // GPIO setup
-  pio_gpio_init(myPio, stepPin);
-  pio_gpio_init(myPio, stepPin + 1);
-  pio_sm_set_consecutive_pindirs(myPio, mySm, stepPin, 2, true);
-
-  // SM configuration
-  pio_sm_config c = StepperSpeedController_program_get_default_config(myOffset);
-  // sm_config_set_sideset_pins(&c, stepPin);
-  sm_config_set_set_pins(&c, stepPin, 1);
-  sm_config_set_sideset_pins(&c, stepPin + 1);
-
-  sm_config_set_clkdiv(&c, aPrescaler);
-
-  // Initialize and clear
-  pio_sm_init(myPio, mySm, myOffset, &c);
-  pio_sm_clear_fifos(myPio, mySm);
+    ::PIOStepperSpeedController::Callback aDeceleratingCallback) {
+  Init(stepPin, aMinSpeed, aMaxSpeed, aAcceleration, aDeceleration, aSysClk,
+       aPrescaler, aStoppedCallback, aCoastingCallback, aAcceleratingCallback,
+       aDeceleratingCallback);
 }
 
-void PIOStepper::EnableImpl() { pio_sm_set_enabled(myPio, mySm, true); }
+bool PIOStepper::Init(
+    uint32_t stepPin, float aMinSpeed, float aMaxSpeed, uint32_t aAcceleration,
+    uint32_t aDeceleration, uint32_t aSysClk, uint32_t aPrescaler,
+    ::PIOStepperSpeedController::Callback aStoppedCallback,
+    ::PIOStepperSpeedController::Callback aCoastingCallback,
+    ::PIOStepperSpeedController::Callback aAcceleratingCallback,
+    ::PIOStepperSpeedController::Callback aDeceleratingCallback) {
+  if (myInitialised) {
+    return false;
+  }
+
+  // Check for invalid params
+  if (aSysClk == 0 || aPrescaler == 0 || aPrescaler > kMaxPrescaler ||
+      aAcceleration == 0 || aDeceleration == 0 || !(aMinSpeed > 0) ||
+      !(aMaxSpeed > 0)) {
+    return false;
+  }
+
+  // clamp speed range
+  Converter converter(aSysClk, aPrescaler);
+  aMinSpeed = std::max(aMinSpeed, converter.ToFrequency(kMaxPeriod));
+  aMaxSpeed = std::min(aMaxSpeed, converter.ToFrequency(kMinPeriod));
+  if (aMinSpeed > aMaxSpeed) {
+    return false;
+  }
+
+  if (!pio_claim_free_sm_and_add_program_for_gpio_range(
+          &StepperSpeedController_program, &myPio, &mySm, &myOffset, stepPin,
+          1, true)) {
+    return false;
+  }
+
+  pio_gpio_init(myPio, stepPin);
+  pio_sm_set_consecutive_pindirs(myPio, mySm, stepPin, 1, true);
+
+  pio_sm_config c = StepperSpeedController_program_get_default_config(myOffset);
+  sm_config_set_set_pins(&c, stepPin, 1);
+  sm_config_set_clkdiv(&c, static_cast<float>(aPrescaler));
+
+  pio_sm_init(myPio, mySm, myOffset, &c);
+  pio_sm_clear_fifos(myPio, mySm);
+
+  myStepPin = stepPin;
+  Configure(aMinSpeed, aMaxSpeed, aAcceleration, aDeceleration, aSysClk,
+            aPrescaler, aStoppedCallback, aCoastingCallback,
+            aAcceleratingCallback, aDeceleratingCallback);
+  myInitialised = true;
+  return true;
+}
+
+bool PIOStepper::IsReady() const {
+  return myInitialised && !pio_sm_is_tx_fifo_full(myPio, mySm);
+}
+
+void PIOStepper::EnableImpl() {
+  if (!myInitialised) {
+    return;
+  }
+  pio_sm_restart(myPio, mySm);
+  pio_sm_exec(myPio, mySm, pio_encode_jmp(myOffset));
+  pio_sm_set_enabled(myPio, mySm, true);
+}
 
 void PIOStepper::DisableImpl() {
+  if (!myInitialised) {
+    return;
+  }
   pio_sm_set_enabled(myPio, mySm, false);
-  gpio_put(myStepPin, 0);
+  // Drop queued steps and drive STEP low
+  pio_sm_clear_fifos(myPio, mySm);
+  pio_sm_set_pins_with_mask(myPio, mySm, 0, 1u << myStepPin);
 }
 
 bool PIOStepper::IsSmEnabled() {
@@ -64,23 +105,19 @@ bool PIOStepper::IsSmEnabled() {
 }
 
 bool PIOStepper::PutStep(float aFrequency) {
+  if (!myInitialised || !IsSmEnabled()) {
+    return false;
+  }
 
-  bool is_enabled = IsSmEnabled();
-  assert(is_enabled);
+  uint32_t period = std::clamp(myConverter.ToPeriod(aFrequency), kMinPeriod,
+                               kMaxPeriod);
 
-  uint32_t period = myConverter.ToPeriod(aFrequency);
-
-  uint16_t half = std::max<uint16_t>(
-      1u,
-      period >>
-          1); // bitshift by 1 to divide by 2, oohh fancy
-              // pants. Also ensure minimum of 1 so the PIO registers
-              // doesn't underflow. IMO it's better than adding an
-              // additional 2 cycles into the PIO program to check for
-              // zero. It would have a small effect at slow speeds, but
-              // increasingly large effect as speed increases since as it is, it
-              // already takes 6? cycles minimum to execute 1 complete step.
-  uint32_t packed = (half << 16) | half;
+  // Split the delay cycles between the high and low halves of the step.
+  // The SM shifts the OSR right, so `out y, 16` takes the low half-word.
+  uint32_t delay = period - kOverheadCycles;
+  uint32_t x = delay / 2;   // High time
+  uint32_t y = delay - x;   // Low time, gets the odd cycle
+  uint32_t packed = (x << 16) | y;
 
   pio_sm_put_blocking(myPio, mySm, packed);
 
